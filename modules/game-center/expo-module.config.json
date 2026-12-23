@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["GameCenterModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.gamecenter.GameCenterModule"]
+  }
+}

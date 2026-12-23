@@ -1,0 +1,148 @@
+From f5411bd704052e45e3fb7670d89c2dbdfbf7c07d Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Wed, 26 Aug 2026 20:32:25 -0700
+Subject: [PATCH 2/6] Filling: stop clear_count() rescanning the whole grid.
+
+check_capacity() flood-fills at most 9 squares, since flood_count()
+stops as soon as the region it is measuring is full, and marks them by
+negating them. It then called clear_count() to unmark them by scanning
+every square in the grid: an O(area) undo for O(1) work, in the
+solver's hottest loop, with the solver itself run once per square by
+minimize_clue_set().
+
+Record the squares flood_count() marks and unmark only those. The two
+callers now restore the -SENTINEL marker they set themselves, which
+clear_count() used to do for them as a side effect of the full scan.
+
+Solver behaviour is unchanged: generated puzzle descriptions are
+identical for the same random seeds, and solvable/unsolvable verdicts
+agree with the old code on a corpus of 480 boards, 360 of them
+unsolvable. Generation is about 2.4x faster at 30x30 (0.93s to 0.38s
+per puzzle) and the gap widens with grid size.
+---
+ filling.c | 57 +++++++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 45 insertions(+), 12 deletions(-)
+
+diff --git a/filling.c b/filling.c
+index d722c22..9faeae0 100644
+--- a/filling.c
++++ b/filling.c
+@@ -581,16 +581,32 @@ static void expand(struct solver_state *s, int w, int h, int t, int f) {
+     --s->nempty;
+ }
+ 
+-static void clear_count(int *board, int sz) {
++/*
++ * flood_count marks the squares it visits by negating them (using
++ * -SENTINEL for empty squares, which have nothing to negate), and
++ * stops as soon as it has marked as many squares as the region it's
++ * measuring could hold. So it marks at most MAXFLOOD squares, and
++ * records them in a list for clear_count to put back, rather than
++ * having to rescan the whole grid.
++ */
++#define MAXFLOOD 9                     /* largest digit, hence region */
++
++struct flood_count_ctx {
++    int touched[MAXFLOOD];
++    int ntouched;
++};
++
++static void clear_count(int *board, int sz, struct flood_count_ctx *ctx) {
+     int i;
+-    for (i = 0; i < sz; ++i) {
+-        if (board[i] >= 0) continue;
+-        else if (board[i] == -SENTINEL) board[i] = EMPTY;
+-        else board[i] = -board[i];
++    for (i = 0; i < ctx->ntouched; ++i) {
++        const int j = ctx->touched[i];
++        if (board[j] == -SENTINEL) board[j] = EMPTY;
++        else board[j] = -board[j];
+     }
+ }
+ 
+-static void flood_count(int *board, int w, int h, int i, int n, int *c) {
++static void flood_count(int *board, int w, int h, int i, int n, int *c,
++                        struct flood_count_ctx *ctx) {
+     const int sz = w * h;
+     int k;
+ 
+@@ -598,6 +614,9 @@ static void flood_count(int *board, int w, int h, int i, int n, int *c) {
+     else if (board[i] == n) board[i] = -board[i];
+     else return;
+ 
++    assert(ctx->ntouched < MAXFLOOD);
++    ctx->touched[ctx->ntouched++] = i;
++
+     if (--*c == 0) return;
+ 
+     for (k = 0; k < 4; ++k) {
+@@ -605,15 +624,24 @@ static void flood_count(int *board, int w, int h, int i, int n, int *c) {
+         const int y = (i / w) + dy[k];
+         const int idx = w*y + x;
+         if (x < 0 || x >= w || y < 0 || y >= h) continue;
+-        flood_count(board, w, h, idx, n, c);
++        flood_count(board, w, h, idx, n, c, ctx);
+ 	if (*c == 0) return;
+     }
+ }
+ 
++/*
++ * Does the region containing square i have room to reach its full
++ * size? Any square the caller has provisionally ruled out should be
++ * set to -SENTINEL before the call, and put back by the caller
++ * afterwards; everything this function marks, it unmarks itself.
++ */
+ static bool check_capacity(int *board, int w, int h, int i) {
++    struct flood_count_ctx ctx;
+     int n = board[i];
+-    flood_count(board, w, h, i, board[i], &n);
+-    clear_count(board, w * h);
++    assert(n <= MAXFLOOD);
++    ctx.ntouched = 0;
++    flood_count(board, w, h, i, board[i], &n, &ctx);
++    clear_count(board, w * h, &ctx);
+     return n == 0;
+ }
+ 
+@@ -724,7 +752,7 @@ static bool learn_expand_or_one(struct solver_state *s, int w, int h) {
+ 
+     for (i = 0; i < sz; ++i) {
+ 	int j;
+-	bool one = true;
++	bool one = true, full;
+ 
+ 	if (s->board[i] != EMPTY) continue;
+ 
+@@ -745,7 +773,9 @@ static bool learn_expand_or_one(struct solver_state *s, int w, int h) {
+ 	    if (dsf_size(s->dsf, idx) == s->board[idx]) continue;
+ 	    assert(s->board[i] == EMPTY);
+ 	    s->board[i] = -SENTINEL;
+-	    if (check_capacity(s->board, w, h, idx)) continue;
++	    full = check_capacity(s->board, w, h, idx);
++	    s->board[i] = EMPTY;
++	    if (full) continue;
+ 	    assert(s->board[i] == EMPTY);
+ 	    printv("learn: expanding in one\n");
+ 	    expand(s, w, h, i, idx);
+@@ -866,6 +896,7 @@ static bool learn_critical_square(struct solver_state *s, int w, int h) {
+     /* for each connected component */
+     for (i = 0; i < sz; ++i) {
+ 	int j, slack;
++	bool full;
+ 	if (s->board[i] == EMPTY) continue;
+ 	if (i != dsf_canonify(s->dsf, i)) continue;
+ 	slack = s->board[i] - dsf_size(s->dsf, i);
+@@ -884,7 +915,9 @@ static bool learn_critical_square(struct solver_state *s, int w, int h) {
+ 		if (i == k) continue; /* not within range */
+ 	    } else continue;
+ 	    s->board[j] = -SENTINEL;
+-	    if (check_capacity(s->board, w, h, i)) continue;
++	    full = check_capacity(s->board, w, h, i);
++	    s->board[j] = EMPTY;
++	    if (full) continue;
+ 	    /* if not expanding s->board[i] to s->board[j] implies
+ 	     * that s->board[i] can't reach its full size, ... */
+ 	    assert(s->nempty);
+-- 
+2.50.1 (Apple Git-155)
+

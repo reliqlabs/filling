@@ -1,0 +1,6 @@
+id 2x2#test
+set 0,3 4
+set 0,3 3
+hint - -
+undo
+redo

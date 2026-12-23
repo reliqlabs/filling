@@ -1,0 +1,116 @@
+From 17a8e438e8545085b63440b477dc0dacb92ed5af Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Thu, 27 Aug 2026 08:10:57 -0700
+Subject: [PATCH 5/6] Web front end: ignore the mouse events a touch
+ synthesises.
+
+A browser follows a touch it decides was a tap with a synthesised
+mouse click, at the point the finger went down, so that pages written
+for a mouse keep working. We now handle touches ourselves through the
+pointer events, so those extra events are a second copy of a gesture
+that has already been dealt with, arriving at the wrong place.
+
+In Filling, where a left click clears the selection before selecting a
+square, that made short swipes lose their tail: swipe two squares and
+the synthesised press landed back on the first one, clearing the
+second immediately. Three squares was far enough for the browser to
+classify the gesture as a drag and synthesise nothing, so it worked,
+which made the failure look arbitrary.
+
+Cancel the default action of the touch events, which is what tells a
+browser not to generate the mouse ones, and additionally ignore mouse
+events that report having come from a touch, or that arrive while a
+finger is down or within a moment of one lifting. The second half
+matters because not every browser honours the first.
+---
+ emccpre.js | 45 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/emccpre.js b/emccpre.js
+index 7c552b3..d415a03 100644
+--- a/emccpre.js
++++ b/emccpre.js
+@@ -407,6 +407,10 @@ function initPuzzle() {
+     // last position we reported for it.
+     var touch_pointer = null, touch_last = null;
+ 
++    // When a finger was last on the canvas, so that we can recognise
++    // the mouse events a browser synthesises just afterwards.
++    var touch_recent = -Infinity;
++
+     // Every touch or stylus contact currently on the canvas, by
+     // pointer id, so that we can recognise a two-finger gesture.
+     var touches = new Map();
+@@ -602,6 +606,7 @@ function initPuzzle() {
+             return;
+         event.preventDefault();
+         touches.delete(event.pointerId);
++        touch_recent = performance.now();
+         if (touches.size < 2 && gesture !== null) {
+             gesture = null;
+             gesture_finished();
+@@ -614,8 +619,42 @@ function initPuzzle() {
+     // finger leaving the screen edge) still has to end the drag, or
+     // the puzzle would be left thinking the button was held down.
+     onscreen_canvas.onpointercancel = touch_release;
++
++    /*
++     * A browser follows a touch it decides was a tap with a
++     * synthesised mouse click, at the point the finger went down, so
++     * that pages written for a mouse still work. We've already handled
++     * the gesture ourselves through the pointer events above, so those
++     * events are a duplicate: the synthesised press landed back on the
++     * square where the finger started, and since a left click in
++     * Filling clears the selection before selecting a square, a
++     * two-square swipe ended up with only its first square selected.
++     * (A longer swipe escapes because the browser classifies it as a
++     * drag and synthesises nothing.)
++     *
++     * Cancelling the touch events' default action is what tells a
++     * browser not to generate them.
++     */
++    var suppress_default = function(event) { event.preventDefault(); };
++    onscreen_canvas.addEventListener("touchstart", suppress_default,
++                                     {passive: false});
++    onscreen_canvas.addEventListener("touchend", suppress_default,
++                                     {passive: false});
++
++    /*
++     * Not every browser honours that, so also ignore mouse events
++     * that we can see came from a touch, or that arrive while a finger
++     * is down or immediately after one lifted.
++     */
++    var mouse_from_touch = function(event) {
++        if (touches.size > 0 || performance.now() - touch_recent < 500)
++            return true;
++        return event.sourceCapabilities != null &&
++            event.sourceCapabilities.firesTouchEvents;
++    };
++
+     onscreen_canvas.onmousedown = function(event) {
+-        if (event.button >= 3)
++        if (event.button >= 3 || mouse_from_touch(event))
+             return;
+ 
+         var xy = canvas_mouse_coords(event, onscreen_canvas);
+@@ -635,7 +674,7 @@ function initPuzzle() {
+                                  ['number', 'number', 'number']);
+     onscreen_canvas.onmousemove = function(event) {
+         var down = buttons_down();
+-        if (down) {
++        if (down && !mouse_from_touch(event)) {
+             var xy = canvas_mouse_coords(event, onscreen_canvas);
+             if (mousemove(xy.x, xy.y, down))
+                 event.preventDefault();
+@@ -644,7 +683,7 @@ function initPuzzle() {
+     var mouseup = Module.cwrap('mouseup', 'boolean',
+                                ['number', 'number', 'number']);
+     onscreen_canvas.onmouseup = function(event) {
+-        if (event.button >= 3)
++        if (event.button >= 3 || mouse_from_touch(event))
+             return;
+ 
+         if (button_phys2log[event.button] !== null) {
+-- 
+2.50.1 (Apple Git-155)
+

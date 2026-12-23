@@ -1,0 +1,13 @@
+id 3x3:a21a321b
+set 0 2
+hint - 7
+solve
+restart
+undo
+undo
+undo
+undo
+redo
+redo
+redo
+redo

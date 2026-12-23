@@ -1,0 +1,39 @@
+{"file":"duplicate-count.sav","accepted":false,"message":"Two state counts provided in save file"}
+{"file":"extra-states.sav","accepted":false,"message":"Saved data ended unexpectedly"}
+{"file":"few-states.sav","accepted":true,"message":null,"board":"221332132"}
+{"file":"game.sav","accepted":false,"message":"Save file is from a different game"}
+{"file":"hint-index.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"long-desc.sav","accepted":false,"message":"Game description in save file is invalid"}
+{"file":"long-field.sav","accepted":false,"message":"Forbidden characters in saved game file"}
+{"file":"magic.sav","accepted":false,"message":"Data does not appear to be a saved game file"}
+{"file":"move-digit.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"move-index.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"move-large.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"move-separator.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"negative-length.sav","accepted":false,"message":"Data was incorrectly formatted for a saved game file"}
+{"file":"no-count.sav","accepted":false,"message":"No state count provided in save file"}
+{"file":"no-cparams.sav","accepted":false,"message":"Short-term parameters in save file are missing"}
+{"file":"no-desc.sav","accepted":false,"message":"Game description in save file is missing"}
+{"file":"no-params.sav","accepted":false,"message":"Long-term parameters in save file are missing"}
+{"file":"no-position.sav","accepted":false,"message":"No game position provided in save file"}
+{"file":"nondecimal-length.sav","accepted":false,"message":"Data was incorrectly formatted for a saved game file"}
+{"file":"past-end.sav","accepted":false,"message":"Game position in save file is out of range"}
+{"file":"restart-desc.sav","accepted":false,"message":"Save file contained an invalid restart move"}
+{"file":"separator.sav","accepted":false,"message":"Data was incorrectly formatted for a saved game file"}
+{"file":"short-desc.sav","accepted":false,"message":"Game description in save file is invalid"}
+{"file":"short-field.sav","accepted":false,"message":"Save file is from a different game"}
+{"file":"solve-length.sav","accepted":false,"message":"Save file contained an invalid move"}
+{"file":"trailing-data.sav","accepted":true,"message":null,"board":"221332132"}
+{"file":"truncated-0.sav","accepted":false,"message":"Data does not appear to be a saved game file"}
+{"file":"truncated-100.sav","accepted":false,"message":"Saved data ended unexpectedly"}
+{"file":"truncated-11.sav","accepted":false,"message":"Data does not appear to be a saved game file"}
+{"file":"truncated-140.sav","accepted":false,"message":"Saved data ended unexpectedly"}
+{"file":"truncated-233.sav","accepted":false,"message":"Saved data ended unexpectedly"}
+{"file":"truncated-235.sav","accepted":true,"message":null,"board":"221332132"}
+{"file":"truncated-40.sav","accepted":false,"message":"Data does not appear to be a saved game file"}
+{"file":"truncated-5.sav","accepted":false,"message":"Data does not appear to be a saved game file"}
+{"file":"truncated-60.sav","accepted":false,"message":"Saved data ended unexpectedly"}
+{"file":"version.sav","accepted":false,"message":"Cannot handle this version of the saved game file format"}
+{"file":"zero-position.sav","accepted":false,"message":"Game position in save file is out of range"}
+{"file":"zero-states.sav","accepted":false,"message":"Number of states in save file was negative"}
+{"file":"zero-width.sav","accepted":false,"message":"Long-term parameters in save file are invalid"}

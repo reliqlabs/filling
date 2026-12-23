@@ -1,0 +1,7 @@
+id 3x3:a21a321b
+solve
+hint - -
+hint 0,3 7
+undo
+hint - -
+redo

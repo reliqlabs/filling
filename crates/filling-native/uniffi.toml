@@ -1,0 +1,3 @@
+# The default Kotlin code needs Reference.reachabilityFence, which Android 7 and 8 do not have.
+[bindings.kotlin]
+java_8_compatible = true

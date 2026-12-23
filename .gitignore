@@ -1,0 +1,20 @@
+node_modules/
+.build/
+/ios/
+/android/
+/modules/*/android/build/
+.expo/
+*.log
+.DS_Store
+
+# Rust, and what crates/build-native.sh generates for the native apps
+/target/
+/apps/ios/FillingCore/FillingFFI.xcframework/
+/apps/ios/FillingCore/Sources/FillingCore/filling_native.swift
+/apps/android/core/src/main/java/uniffi/
+/apps/android/core/src/main/jniLibs/
+/apps/android/**/build/
+/apps/android/.gradle/
+/apps/android/local.properties
+/apps/ios/build/
+/apps/ios/Filling.xcodeproj/

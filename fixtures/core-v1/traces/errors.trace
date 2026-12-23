@@ -1,0 +1,6 @@
+id 2x2:1c
+set 1,2 1
+set 1,2,3 3
+undo
+reload
+redo

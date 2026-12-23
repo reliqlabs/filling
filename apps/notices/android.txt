@@ -1,0 +1,8 @@
+These libraries are used under the Apache License 2.0, printed below:
+
+AndroidX and Jetpack Compose, copyright The Android Open Source Project
+Kotlin standard library and kotlinx.coroutines, copyright JetBrains s.r.o. and contributors
+Java Native Access (JNA), copyright Timothy Wall and contributors, https://github.com/java-native-access/jna
+
+Google Play Games Services is used under the Android Software Development Kit
+License, https://developer.android.com/studio/terms

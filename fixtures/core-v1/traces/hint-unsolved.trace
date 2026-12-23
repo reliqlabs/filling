@@ -1,0 +1,5 @@
+id 3x3:i
+hint - -
+hint 0 1
+set 1,2 1
+hint 0 -

@@ -1,0 +1,502 @@
+From 3a5bc02f58c5efcdecb70553fe62acf504326811 Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Wed, 26 Aug 2026 22:30:21 -0700
+Subject: [PATCH 3/6] Web front end: make the puzzles playable on a phone.
+
+Three things stopped the JavaScript puzzles working on a touchscreen.
+
+Touch drags never reached the puzzle. The front end drove the mid end
+from the browser's compatibility mouse events, and those don't include
+a stream of mousemoves for a moving finger: the browser assumes a drag
+is a scroll and delivers at most a click at the end. So any puzzle
+whose interface is a drag was unusable, including Filling's drag across
+several squares to select them. Handle touch and stylus contacts
+directly from the pointer events instead, and set touch-action: none on
+the canvas so the browser stops treating a drag as a scroll and a
+double tap as a zoom. Calling preventDefault() on the pointer events
+suppresses the compatibility events, so a gesture is still only seen
+once. A cancelled contact ends the drag, so the puzzle can't be left
+believing a button is held down.
+
+There was no way to type. A canvas can't bring up the system keyboard,
+so on a device with no physical one, every puzzle that wants a digit
+was unplayable. Ask the mid end for the game's key list, which most
+such puzzles already provide for other front ends, and offer those keys
+as an on-screen keypad below the puzzle. Presses arrive through a new
+keypad_key() entry point and are indistinguishable to the puzzle from
+typed keys, so Filling's select-then-type and Solo's digit entry work
+unchanged. Puzzles that ask for no keys get no keypad.
+
+The pages assumed a desktop window. There was no viewport meta tag, so
+phones laid the page out at about 980px and scaled it down, and the
+only way to change the puzzle size was a ten-pixel drag handle in the
+corner, which no finger can use. Add the viewport tag, and on a small
+or touch-first screen size the puzzle to fit the space available (the
+mechanism the KaiOS pages already use) rather than offering the handle.
+Wide-screen pointer-driven browsers keep the resize handle and the
+remembered size, and get no keypad.
+
+Two related fixes fall out of that. The puzzle div is revealed before
+being measured, because an element with display:none has no size to
+fit a puzzle to. And where a ResizeObserver is available we watch the
+container with it, which catches the changes that no window event
+corresponds to, such as a mobile browser hiding its toolbar and
+changing what 100dvh means.
+
+Right-click still has no touch equivalent, so puzzles that need one
+(Mines flagging, for instance) remain keyboard- or mouse-only.
+---
+ cmake/platforms/emscripten.cmake |   2 +
+ emcc.c                           |  28 ++++++++
+ emcclib.js                       |  29 ++++++++
+ emccpre.js                       | 117 ++++++++++++++++++++++++++++---
+ html/jspage.pl                   |  99 +++++++++++++++++++++++++-
+ 5 files changed, 264 insertions(+), 11 deletions(-)
+
+diff --git a/cmake/platforms/emscripten.cmake b/cmake/platforms/emscripten.cmake
+index f168607..017f2b0 100644
+--- a/cmake/platforms/emscripten.cmake
++++ b/cmake/platforms/emscripten.cmake
+@@ -38,6 +38,8 @@ set(emcc_export_list
+   _timer_callback
+   # Callback from button presses in the UI outside the canvas
+   _command
++  # Callback from the on-screen keypad
++  _keypad_key
+   # Text-formatting for copying to clipboard
+   _get_text_format
+   _free_text_format
+diff --git a/emcc.c b/emcc.c
+index ae90f3c..2382294 100644
+--- a/emcc.c
++++ b/emcc.c
+@@ -63,6 +63,7 @@ extern void js_get_date_64(unsigned *p);
+ extern void js_update_permalinks(const char *desc, const char *seed);
+ extern void js_enable_undo_redo(bool undo, bool redo);
+ extern void js_update_key_labels(const char *lsk, const char *csk);
++extern void js_add_keypad_key(const char *label, int button);
+ extern void js_activate_timer(void);
+ extern void js_deactivate_timer(void);
+ extern void js_canvas_start_draw(drawing *dr);
+@@ -117,6 +118,7 @@ bool key(int keycode, const char *key, const char *chr, int location,
+          bool shift, bool ctrl);
+ void timer_callback(double tplus);
+ void command(int n);
++void keypad_key(int button);
+ char *get_text_format(void);
+ void free_save_file(char *buffer);
+ char *get_save_file(void);
+@@ -727,6 +729,18 @@ static void cfg_end(bool use_results)
+     }
+ }
+ 
++/* ----------------------------------------------------------------------
++ * Called from JS when one of the on-screen keypad buttons is pressed.
++ * 'button' is the key value the puzzle asked for in its key list, so
++ * this is indistinguishable to the puzzle from typing that key.
++ */
++void keypad_key(int button)
++{
++    midend_process_key(me, 0, 0, button);
++    post_move();
++    js_focus_canvas();
++}
++
+ /* ----------------------------------------------------------------------
+  * Called from JS when a command is given to the puzzle by clicking a
+  * button or control of some sort.
+@@ -1054,6 +1068,20 @@ int main(int argc, char **argv)
+         js_set_colour(i, col);
+     }
+ 
++    /*
++     * Ask the puzzle which keys it needs, and offer them as an
++     * on-screen keypad. Devices without a physical keyboard have no
++     * other way to type into a canvas, so for a puzzle like Filling
++     * or Solo this is the difference between playable and not.
++     */
++    {
++        int nkeys = 0;
++        key_label *keys = midend_request_keys(me, &nkeys);
++        for (i = 0; i < nkeys; i++)
++            js_add_keypad_key(keys[i].label, keys[i].button);
++        free_keys(keys, nkeys);
++    }
++
+     /*
+      * Request notification when the game ids change (e.g. if the user
+      * presses 'n', and also when Mines supersedes its game
+diff --git a/emcclib.js b/emcclib.js
+index c03283d..e52b10e 100644
+--- a/emcclib.js
++++ b/emcclib.js
+@@ -255,6 +255,35 @@ mergeInto(LibraryManager.library, {
+             elem.textContent = csk_text;
+     },
+ 
++    /*
++     * void js_add_keypad_key(const char *label, int button);
++     *
++     * Add one key to the on-screen keypad. Called once per key that
++     * the puzzle has asked for, during setup. On a touchscreen there
++     * is no other way to type into puzzles that need a keyboard,
++     * because a canvas can't bring up the system one.
++     */
++    js_add_keypad_key: function(label_ptr, button) {
++        if (keypad === null) return;
++        var label = UTF8ToString(label_ptr);
++        var key = document.createElement("button");
++        key.type = "button";
++        key.className = "keypad-key";
++        key.textContent = label;
++        key.setAttribute("aria-label", label);
++        key.onclick = function(event) {
++            // Don't process these while a dialog box is up, matching
++            // the menu buttons.
++            if (dlg_dimmer === null)
++                keypad_key(button);
++        };
++        // Keep the puzzle's keyboard focus: tapping a key must not
++        // move focus off the canvas, or the arrow keys stop working.
++        key.onmousedown = function(event) { event.preventDefault(); };
++        keypad.appendChild(key);
++        keypad.classList.add("populated");
++    },
++
+     /*
+      * void js_activate_timer();
+      *
+diff --git a/emccpre.js b/emccpre.js
+index dc3b367..1a03c11 100644
+--- a/emccpre.js
++++ b/emccpre.js
+@@ -158,6 +158,9 @@ var gametypesubmenus = [gametypelist];
+ // C entry point for miscellaneous events.
+ var command;
+ 
++// C entry point for presses of the on-screen keypad buttons.
++var keypad_key;
++
+ // The <form> encapsulating the menus.  Used by
+ // js_get_selected_preset() and js_select_preset().
+ var menuform = document.getElementById("gamemenu");
+@@ -179,6 +182,17 @@ var solve_button = document.getElementById("solve");
+ var save_button = document.getElementById("save");
+ var load_button = document.getElementById("load");
+ 
++// The container for the on-screen keypad, if the page has one. We
++// fill this in with one button per key the puzzle asks for, so that
++// a device with no physical keyboard can still type into puzzles
++// that need it.
++var keypad = document.getElementById("keypad");
++
++// Set when the page is being viewed on a small screen, or one whose
++// primary pointing device is a finger.
++var touch_layout = window.matchMedia !== undefined &&
++    window.matchMedia("(pointer: coarse), (max-width: 45em)").matches;
++
+ // A div element enclosing both the puzzle and its status bar, used
+ // for positioning the resize handle.
+ var resizable_div = document.getElementById("resizable");
+@@ -187,6 +201,20 @@ var resizable_div = document.getElementById("resizable");
+ // puzzle to fit.
+ var containing_div = document.getElementById("puzzlecanvascontain");
+ 
++// A page can offer both, in which case we choose between them. On a
++// touch screen, dragging a ten-pixel resize handle is not a gesture
++// anyone can perform, and a puzzle wider than the viewport can't be
++// played at all, so fit the puzzle to the space available. On a
++// desktop browser, keep the resize handle and the remembered size.
++if (resizable_div !== null && containing_div !== null) {
++    if (touch_layout) {
++        resizable_div = null;
++        document.body.classList.add("touch-layout");
++    } else {
++        containing_div = null;
++    }
++}
++
+ // The current front-end scale factor.  This is how many logical
+ // pixels (as seen by the mid end and back end) there are to one
+ // physical pixel in the canvas.  It's applied as a scaling to the
+@@ -346,13 +374,54 @@ function initPuzzle() {
+         return toret;
+     };
+ 
++    // The id of the touch or stylus contact we're currently
++    // following, or null if there isn't one.
++    var touch_pointer = null;
++
+     onscreen_canvas.onpointerdown = function(event) {
+         // Arrange that all mouse (and pointer) events are sent to
+         // this element until all buttons are released.  We can assume
+         // that if we managed to receive a pointerdown event,
+         // Element.setPointerCapture() is available.
+         onscreen_canvas.setPointerCapture(event.pointerId);
++
++        // Touches and stylus contacts are handled here rather than
++        // via the browser's compatibility mouse events, because those
++        // don't include a stream of mousemoves: the browser assumes a
++        // moving finger means a scroll, and gives us a single click at
++        // the end (or nothing at all). Puzzles that want a drag, such
++        // as Filling's drag over several squares to select them, need
++        // the intermediate positions. Calling preventDefault() below
++        // suppresses the compatibility events, so the puzzle doesn't
++        // see the same gesture twice.
++        if (event.pointerType === "mouse" || touch_pointer !== null)
++            return;
++        touch_pointer = event.pointerId;
++        var xy = canvas_mouse_coords(event, onscreen_canvas);
++        mousedown(xy.x, xy.y, 0);
++        event.preventDefault();
++        onscreen_canvas.focus();
+     }
++    onscreen_canvas.onpointermove = function(event) {
++        if (event.pointerId !== touch_pointer)
++            return;
++        var xy = canvas_mouse_coords(event, onscreen_canvas);
++        mousemove(xy.x, xy.y, 1);   // 1 = left button held down
++        event.preventDefault();
++    }
++    var touch_release = function(event) {
++        if (event.pointerId !== touch_pointer)
++            return;
++        var xy = canvas_mouse_coords(event, onscreen_canvas);
++        mouseup(xy.x, xy.y, 0);
++        touch_pointer = null;
++        event.preventDefault();
++    }
++    onscreen_canvas.onpointerup = touch_release;
++    // A cancelled contact (the browser stealing the gesture, the
++    // finger leaving the screen edge) still has to end the drag, or
++    // the puzzle would be left thinking the button was held down.
++    onscreen_canvas.onpointercancel = touch_release;
+     onscreen_canvas.onmousedown = function(event) {
+         if (event.button >= 3)
+             return;
+@@ -414,6 +483,10 @@ function initPuzzle() {
+     // game-type dropdown having been changed.
+     command = Module.cwrap('command', 'void', ['number']);
+ 
++    // keypad_key() delivers a press of one of the on-screen keypad
++    // buttons, which the puzzle sees exactly as if it had been typed.
++    keypad_key = Module.cwrap('keypad_key', 'void', ['number']);
++
+     // Event handlers for buttons and things, which call command().
+     if (specific_button) specific_button.onclick = function(event) {
+         // Ensure we don't accidentally process these events when a
+@@ -796,20 +869,40 @@ function initPuzzle() {
+ 
+     var rescale_puzzle = Module.cwrap('rescale_puzzle', 'void', []);
+     /*
+-     * If the puzzle is sized to fit the page, try to detect changes
+-     * of size of the containing element.  Ideally this would use a
+-     * ResizeObserver on the containing_div, but I want this to work
+-     * on KaiOS 2.5, which doesn't have ResizeObserver.  Instead we
+-     * watch events that might indicate that the div has changed size.
++     * If the puzzle is sized to fit the page, detect changes of size
++     * of the containing element. We use a ResizeObserver where there
++     * is one, but KaiOS 2.5 has no ResizeObserver, so we also watch
++     * events that might indicate that the div has changed size.
+      */
+     if (containing_div !== null) {
++        var last_w = null, last_h = null;
+         var resize_handler = function(event) {
++            /*
++             * Ignore notifications that leave us the same amount of
++             * space, both to avoid pointless relayouts and so that
++             * the canvas resize we do in response can't set off
++             * another notification.
++             */
++            if (containing_div.clientWidth === last_w &&
++                containing_div.clientHeight === last_h)
++                return;
++            last_w = containing_div.clientWidth;
++            last_h = containing_div.clientHeight;
+             rescale_puzzle();
+         }
+         window.addEventListener("resize", resize_handler);
+         // Also catch the point when the document finishes loading,
+         // since sometimes we seem to get the div's size too early.
+         window.addEventListener("load", resize_handler);
++        if (window.ResizeObserver !== undefined)
++            /*
++             * Where it's available, watching the div itself is much
++             * better: it catches changes with no corresponding window
++             * event, such as a mobile browser hiding its toolbar (and
++             * so changing what 100dvh means), or the layout simply
++             * not having settled when we first measured.
++             */
++            new ResizeObserver(resize_handler).observe(containing_div);
+     }
+ 
+ }
+@@ -831,15 +924,19 @@ function post_init() {
+         rescale_puzzle();
+     }
+ 
+-    update_pixel_ratio();
+-    // If we get here with everything having gone smoothly, i.e.
+-    // we haven't crashed for one reason or another during setup, then
+-    // it's probably safe to hide the 'sorry, no puzzle here' div and
+-    // show the div containing the actual puzzle.
++    // Reveal the puzzle first: if we haven't crashed for one reason
++    // or another during setup, it's safe to hide the 'sorry, no
++    // puzzle here' div and show the div containing the actual puzzle.
++    //
++    // This has to happen before the sizing below, because a puzzle
++    // sized to fit its container can't be laid out until that
++    // container is displayed and therefore has a size to measure.
+     var apology = document.getElementById("apology");
+     if (apology !== null) apology.style.display = "none";
+     document.getElementById("puzzle").style.display = "";
+ 
++    update_pixel_ratio();
++
+     // Default to giving keyboard focus to the puzzle.
+     onscreen_canvas.focus();
+ }
+diff --git a/html/jspage.pl b/html/jspage.pl
+index 83f95ce..f66d058 100755
+--- a/html/jspage.pl
++++ b/html/jspage.pl
+@@ -72,6 +72,7 @@ EOF
+ <html>
+ <head>
+ <meta http-equiv="Content-Type" content="text/html; charset=ASCII" />
++<meta name="viewport" content="width=device-width, initial-scale=1" />
+ <title>${puzzlename}, ${unfinishedtitlefragment}from Simon Tatham's Portable Puzzle Collection</title>
+ <script defer type="text/javascript" src="${jspath}${filename}.js"></script>
+ <style>
+@@ -307,8 +308,101 @@ main {
+     width: 100%;
+     /* This sets the font that will be used in the puzzle. */
+     font-family: sans-serif;
++    /* Take over touch gestures on the puzzle itself. Without this the
++     * browser treats a finger drag as a scroll and a double tap as a
++     * zoom, so puzzles that use dragging never see the drag. */
++    touch-action: none;
+ }
+ 
++/* The on-screen keypad. Hidden until the puzzle asks for keys, and
++ * then only shown where there's likely to be no physical keyboard. */
++#keypad {
++    display: none;
++    flex-wrap: wrap;
++    justify-content: center;
++    gap: 0.25em;
++    max-width: 22em;
++    margin: 0.5em auto 0;
++}
++
++.keypad-key {
++    font: inherit;
++    font-size: 1.25rem;
++    /* Big enough to hit with a fingertip. */
++    min-width: 2.4em;
++    min-height: 2.4em;
++    background: #f0f0f0;
++    border: 1px solid rgb(150,150,150);
++    border-radius: 0.25em;
++    /* Suppress the double-tap-to-zoom delay on taps. */
++    touch-action: manipulation;
++}
++
++.keypad-key:active {
++    background: rgb(180,180,180);
++}
++
++\@media (pointer: coarse), (max-width: 45em) {
++    #keypad.populated { display: flex; }
++}
++
++/* Layout for phones and other small or touch-first screens. The
++ * puzzle is sized to fit the space rather than being resized by
++ * dragging a corner handle, which no finger can do. */
++body.touch-layout h1 { font-size: 1.2em; margin: 0.25em 0; }
++body.touch-layout h2, body.touch-layout #resizehandle { display: none; }
++
++body.touch-layout #puzzle {
++    display: flex;
++    flex-direction: column;
++    /* Dynamic viewport units, so that a browser which shows and hides
++     * its own toolbars while scrolling doesn't clip the puzzle. */
++    height: 100dvh;
++}
++
++body.touch-layout #resizable {
++    display: flex;
++    flex-direction: column;
++    flex: 1 1 auto;
++    min-height: 0;
++    width: 100%;
++}
++
++body.touch-layout #puzzlecanvascontain {
++    display: flex;
++    flex: 1 1 auto;
++    align-items: center;
++    justify-content: center;
++    /* Let the flex item shrink below the canvas's intrinsic size. */
++    min-height: 0;
++    min-width: 0;
++}
++
++body.touch-layout #puzzlecanvas {
++    /* Sized in JS to fit the container; these are a backstop. */
++    width: auto;
++    max-width: 100%;
++    max-height: 100%;
++}
++
++body.touch-layout #gamemenu {
++    flex: 0 0 auto;
++    font-size: 1em;
++}
++
++body.touch-layout #gamemenu li > * {
++    /* Roomier tap targets in the menu bar. */
++    padding: 0.5em 0.6em;
++}
++
++body.touch-layout .verbiage {
++    /* Drop "game"/"move" from the button labels, so the menu fits on
++     * one row and leaves the vertical space to the puzzle. */
++    display: none;
++}
++
++body.touch-layout #keypad { flex: 0 0 auto; }
++
+ #apology {
+     padding: 0 1em 0 1em;
+     margin: 1em;
+@@ -321,7 +415,7 @@ main {
+ 
+ \@media print {
+     /* Interactive controls should be hidden when printing. */
+-    #gamemenu, #resizehandle { display: none; }
++    #gamemenu, #resizehandle, #keypad { display: none; }
+ }
+ </style>
+ </head>
+@@ -361,7 +455,9 @@ ${unfinishedpara}
+   </button></li>
+ </ul></form>
+   <div id="resizable">
++  <div id="puzzlecanvascontain">
+   <canvas id="puzzlecanvas" tabindex="0"></canvas>
++  </div>
+   <div id="statusbar"></div>
+   <svg id="resizehandle" aria-label="resize" width='10' height='10'>
+     <title>Drag to resize the puzzle. Right-click to restore the default size.</title>
+@@ -369,6 +465,7 @@ ${unfinishedpara}
+           stroke='currentColor' stroke-linecap='round'></path>
+   </svg>
+   </div>
++  <div id="keypad"></div>
+   <p>
+     Link to this puzzle:
+     <a id="permalink-desc">by game ID</a>
+-- 
+2.50.1 (Apple Git-155)
+

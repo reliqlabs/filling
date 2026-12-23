@@ -1,0 +1,213 @@
+From 6ef5ae677a16ae32819230d898b5baa1ab01ddc8 Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Wed, 26 Aug 2026 20:32:17 -0700
+Subject: [PATCH 1/6] Filling: fix exponential slowdown in board generation.
+
+make_board() builds the solution grid by repeatedly merging adjacent
+regions until no two adjacent regions have equal size. When it found a
+square whose region could not legally absorb any neighbour, it threw
+the whole grid away and started again. Every square is an independent
+opportunity for that to happen, so the expected number of attempts grew
+exponentially with the area of the grid: about 10 attempts per puzzle at
+13x9, 75 at 17x13, 3500 at 20x20 and 15000 at 22x22. That is why large
+custom grids could take a very long time to generate. At 25x25 the mean
+was 47 seconds per puzzle and the worst case 147 seconds; 30x30 was not
+viable at all.
+
+Three changes:
+
+ - Half of those dead ends were not dead ends. The random veto in the
+   merge-candidate search (random_upto(rs, 10)) can discard the only
+   legal candidate, after which the code treated the board as
+   unfixable. So also remember the smallest legal neighbour ignoring
+   the veto, and fall back to it.
+
+ - A square whose own region cannot grow may still be in a conflict
+   that the other region can resolve, later in the same pass. So
+   instead of giving up at once, record the conflict and carry on. The
+   board is only really stuck if a whole pass changes nothing and is
+   still stuck. Validity of the finished board is unaffected: a pass
+   that found a fixable error would have merged something, and so
+   would have set 'change'.
+
+ - When the board really is stuck, dissolve just the two conflicting
+   regions back into single squares and re-run the merge loop, instead
+   of restarting the whole grid. That re-rolls at most 18 squares. The
+   old full restart is kept as a safety net, but no longer fires in
+   practice.
+
+Generation now takes one attempt per puzzle at every size tested, with
+about 19 local dissolves per 30x30 board. Mean generation time falls
+from 235ms to 49ms at 20x20 and from 47s to 148ms at 25x25, and 30x30
+takes 385ms.
+
+One visible side effect: boards that the old code would have rejected
+are now accepted, so the mix of region sizes shifts slightly larger.
+Cell-weighted mean region size at 17x13 goes from 5.43 to 5.65 over 400
+boards. Clue density is unchanged at about 41%.
+---
+ filling.c | 93 ++++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 85 insertions(+), 8 deletions(-)
+
+diff --git a/filling.c b/filling.c
+index d8ea8ae..d722c22 100644
+--- a/filling.c
++++ b/filling.c
+@@ -381,6 +381,32 @@ static void merge_ones(int *board, int w, int h)
+     } while (change);
+ }
+ 
++/*
++ * Break up two regions of a partly-built board, returning their
++ * squares to being singletons and leaving the rest of the board
++ * alone. Used to escape a dead end locally, instead of throwing away
++ * the whole board and starting again.
++ */
++static void dissolve_regions(DSF *dsf, int *roots, int w, int h,
++                             int ra, int rb)
++{
++    const int sz = w * h;
++    int i;
++
++    /* Snapshot which region each square is currently in, ... */
++    for (i = 0; i < sz; ++i) roots[i] = dsf_canonify(dsf, i);
++
++    /* ... and rebuild the dsf from that snapshot, skipping the two
++     * regions we want to get rid of. */
++    dsf_reinit(dsf);
++    for (i = 0; i < sz; ++i) {
++        const int x = i % w, y = i / w;
++        if (roots[i] == ra || roots[i] == rb) continue;
++        if (x + 1 < w && roots[i + 1] == roots[i]) dsf_merge(dsf, i, i + 1);
++        if (y + 1 < h && roots[i + w] == roots[i]) dsf_merge(dsf, i, i + w);
++    }
++}
++
+ /* generate a random valid board; uses validate_board. */
+ static void make_board(int *board, int w, int h, random_state *rs) {
+     const int sz = w * h;
+@@ -392,9 +418,10 @@ static void make_board(int *board, int w, int h, random_state *rs) {
+     /* Note that if 1 in {w, h} then it's impossible to have a region
+      * of size > w*h, so the special case only affects w=h=2. */
+ 
+-    int i;
++    int i, *roots;
+     DSF *dsf;
+-    bool change;
++    bool change, stuck;
++    int stuck_a = 0, stuck_b = 0, dissolves;
+ 
+     assert(w >= 1);
+     assert(h >= 1);
+@@ -405,16 +432,22 @@ static void make_board(int *board, int w, int h, random_state *rs) {
+     for (i = 0; i < sz; ++i) board[i] = i;
+ 
+     dsf = dsf_new(sz);
++    roots = snewn(sz, int);
+ retry:
+     dsf_reinit(dsf);
+     shuffle(board, sz, sizeof (int), rs);
++    dissolves = 0;
+ 
++remerge:
+     do {
+         change = false; /* as long as the board potentially has errors */
++        stuck = false;  /* ... which we couldn't fix on this pass */
+         for (i = 0; i < sz; ++i) {
+             const int square = dsf_canonify(dsf, board[i]);
+             const int size = dsf_size(dsf, square);
+             int merge = SENTINEL, min = maxsize - size + 1;
++            int any = SENTINEL, anymin = maxsize - size + 1;
++            int conflict = SENTINEL;
+ 	    bool error = false;
+             int neighbour, neighbour_size, j;
+ 	    int directions[4];
+@@ -432,7 +465,10 @@ retry:
+                 if (square == neighbour) continue;
+ 
+                 neighbour_size = dsf_size(dsf, neighbour);
+-                if (size == neighbour_size) error = true;
++                if (size == neighbour_size) {
++		    error = true;
++		    conflict = w*y + x;
++		}
+ 
+                 /* find the smallest neighbour to merge with, which
+                  * wouldn't make the region too large.  (This is
+@@ -441,16 +477,34 @@ retry:
+                     min = neighbour_size;
+                     merge = neighbour;
+                 }
++
++		/* Also remember the smallest legal neighbour ignoring
++		 * that random veto, so that the veto can never be the
++		 * only thing that stops us fixing a fixable square. */
++		if (neighbour_size < anymin) {
++		    anymin = neighbour_size;
++		    any = neighbour;
++		}
+             }
+ 
+             /* if this square is not in error, leave it be */
+             if (!error) continue;
+ 
+-            /* if it is, but we can't fix it, retry the whole board.
+-             * Maybe we could fix it by merging the conflicting
+-             * neighbouring region(s) into some of their neighbours,
+-             * but just restarting works out fine. */
+-            if (merge == SENTINEL) goto retry;
++	    if (merge == SENTINEL) merge = any;
++
++            if (merge == SENTINEL) {
++		/* This region can't absorb any neighbour without
++		 * growing past maxsize, but the conflict it's in may
++		 * still be fixable from the other side, by merging the
++		 * equal-sized neighbour into one of _its_ neighbours.
++		 * So don't give up on the board here: just remember
++		 * the conflict and carry on with the rest of the
++		 * grid. */
++		stuck = true;
++		stuck_a = board[i];
++		stuck_b = conflict;
++		continue;
++	    }
+ 
+             /* merge with the smallest neighbouring workable region. */
+             dsf_merge(dsf, square, merge);
+@@ -458,10 +512,33 @@ retry:
+         }
+     } while (change);
+ 
++    /*
++     * A pass that changed nothing and found no unfixable error means
++     * that every pair of adjacent regions differs in size, i.e. the
++     * board is finished. (A pass that had found a _fixable_ error
++     * would have merged something, and so would have set 'change'.)
++     *
++     * Otherwise we've settled on a board with at least one pair of
++     * adjacent equal-sized regions that neither side can grow out of.
++     * Dissolve those two regions back into single squares and let the
++     * loop above rebuild them differently: that re-rolls a handful of
++     * squares rather than the whole grid, which matters a lot on big
++     * grids, where a dead end is nearly certain _somewhere_ and
++     * restarting from scratch each time costs exponentially many
++     * attempts in the area of the grid.
++     */
++    if (stuck) {
++	if (dissolves++ >= sz) goto retry; /* just in case, give up */
++	dissolve_regions(dsf, roots, w, h, dsf_canonify(dsf, stuck_a),
++			 dsf_canonify(dsf, stuck_b));
++	goto remerge;
++    }
++
+     for (i = 0; i < sz; ++i) board[i] = dsf_size(dsf, i);
+     merge_ones(board, w, h);
+ 
+     dsf_free(dsf);
++    sfree(roots);
+ }
+ 
+ static void merge(DSF *dsf, int *connected, int a, int b) {
+-- 
+2.50.1 (Apple Git-155)
+

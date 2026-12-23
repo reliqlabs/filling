@@ -1,0 +1,254 @@
+From 0aa9bd29440636ae56c5bc653756c8fc45898b11 Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Thu, 27 Aug 2026 22:30:25 -0700
+Subject: [PATCH 6/6] Web front end: fit the whole grid, and phone-friendly
+ dialogs.
+
+Playing the previous commit's work on a phone showed two things wrong.
+
+It refused to shrink a puzzle below a legible tile size, overflowing the
+screen instead and expecting the player to pan. In use that is the wrong
+default: what you want on opening a 30x30 is to see the 30x30, and to
+zoom in when you need to aim at a square. So drop the minimum tile size
+and the plumbing that carried it: fit the whole grid to the space, as
+before, and rely on the pinch-to-zoom the previous commit added for the
+squares that come out too small to hit. (The KaiOS pages, which share
+the fit-to-container path but have no touchscreen to pinch with, are
+back to being unaffected either way.)
+
+And a dialog asking for a grid dimension brought up a full alphabetic
+keyboard. A text field whose contents are all digits now says so with
+inputmode and pattern, so a phone offers a number pad; fields that can
+hold letters, like a game ID, are untouched. While there, give dialogs
+on a small screen enough width to use, controls big enough to hit, and
+a 16px font on the inputs, below which mobile browsers zoom the page in
+when a field takes focus.
+---
+ emcc.c         | 45 +++------------------------------------------
+ emcclib.js     | 26 ++++++++++++++------------
+ emccpre.js     | 18 ++++--------------
+ html/jspage.pl | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 63 insertions(+), 68 deletions(-)
+
+diff --git a/emcc.c b/emcc.c
+index 5e1184b..2382294 100644
+--- a/emcc.c
++++ b/emcc.c
+@@ -89,7 +89,7 @@ extern void js_canvas_blitter_save(drawing *dr, blitter *bl, int x, int y);
+ extern void js_canvas_blitter_load(drawing *dr, blitter *bl, int x, int y);
+ extern void js_canvas_remove_statusbar(void);
+ extern void js_canvas_status_bar(drawing *dr, const char *text);
+-extern bool js_canvas_get_preferred_size(int *wp, int *hp, int *min_tsp);
++extern bool js_canvas_get_preferred_size(int *wp, int *hp);
+ extern void js_canvas_set_size(int w, int h, int fe_scale);
+ extern double js_get_device_pixel_ratio(void);
+ 
+@@ -233,21 +233,14 @@ static int canvas_w, canvas_h;
+  * mid end about that so that it can use it to adjust the tile size
+  * and achieve the correct overall scaling.
+  */
+-/*
+- * A big grid at a legible tile size can ask for a very large canvas,
+- * and the backing store for that costs real memory, so cap each
+- * dimension. Beyond this we shrink the tiles after all.
+- */
+-#define MAX_CANVAS_DIMENSION 3072
+-
+ static void resize(void)
+ {
+-    int w, h, fe_scale = 1, tries, min_tilesize = 0;
++    int w, h, fe_scale = 1;
+     bool user;
+     double dpr;
+ 
+     w = h = INT_MAX;
+-    user = js_canvas_get_preferred_size(&w, &h, &min_tilesize);
++    user = js_canvas_get_preferred_size(&w, &h);
+     dpr = js_get_device_pixel_ratio();
+     if (dpr >= 2) {
+         fe_scale = floor(dpr);
+@@ -256,38 +249,6 @@ static void resize(void)
+         h /= fe_scale;
+     }
+     midend_size(me, &w, &h, user, dpr);
+-
+-    /*
+-     * The front end may tell us that below a certain tile size the
+-     * puzzle stops being usable, and that it would rather have a
+-     * puzzle too big for the space (which it will let the user pan
+-     * and zoom around) than an unreadable one. It gives that limit in
+-     * CSS pixels; the mid end works in our logical pixels, of which
+-     * there are dpr to a CSS pixel once fe_scale is accounted for.
+-     *
+-     * Tile size scales with the space we offer, so scaling our request
+-     * by the shortfall converges in a step or two; iterate rather than
+-     * assume, because compute_size() rounds, and some puzzles have
+-     * fixed furniture around the grid.
+-     */
+-    min_tilesize = (int)ceil(min_tilesize * dpr);
+-    for (tries = 0; min_tilesize > 0 && tries < 4; tries++) {
+-        int ts = midend_tilesize(me), nw, nh;
+-        double k;
+-
+-        if (ts <= 0 || ts >= min_tilesize)
+-            break;
+-        k = (double)min_tilesize / ts;
+-        nw = (int)ceil(w * k);
+-        nh = (int)ceil(h * k);
+-        if (nw * fe_scale > MAX_CANVAS_DIMENSION ||
+-            nh * fe_scale > MAX_CANVAS_DIMENSION)
+-            break;
+-        w = nw;
+-        h = nh;
+-        midend_size(me, &w, &h, true, dpr);
+-    }
+-
+     js_canvas_set_size(w * fe_scale, h * fe_scale, fe_scale);
+     canvas_w = w * fe_scale;
+     canvas_h = h * fe_scale;
+diff --git a/emcclib.js b/emcclib.js
+index 4bc8529..cedc501 100644
+--- a/emcclib.js
++++ b/emcclib.js
+@@ -645,7 +645,7 @@ mergeInto(LibraryManager.library, {
+     },
+ 
+     /*
+-     * bool js_canvas_get_preferred_size(int *wp, int *hp, int *min_tsp);
++     * bool js_canvas_get_preferred_size(int *wp, int *hp);
+      *
+      * This is called before calling midend_size() to set a puzzle to
+      * the default size.  If the JavaScript layer has an opinion about
+@@ -653,21 +653,12 @@ mergeInto(LibraryManager.library, {
+      * its preferred size, and return true if the "user" parameter to
+      * midend_size() should be true.  Otherwise it should leave them
+      * alone and return false.
+-     *
+-     * *min_tsp is the smallest tile size, in CSS pixels, that the
+-     * front end is prepared to shrink the puzzle to in order to fit
+-     * the size it asked for; the puzzle may overflow that size rather
+-     * than go below it.  Zero, the default, means no limit: fit the
+-     * space whatever that costs.  Only a page that gives the user a
+-     * way to reach the overflow, by panning and zooming, should set
+-     * it.
+-     */
+-    js_canvas_get_preferred_size: function(wp, hp, min_tsp) {
++     */
++    js_canvas_get_preferred_size: function(wp, hp) {
+         if (containing_div !== null) {
+             var dpr = window.devicePixelRatio || 1;
+             setValue(wp, containing_div.clientWidth * dpr, "i32");
+             setValue(hp, containing_div.clientHeight * dpr, "i32");
+-            setValue(min_tsp, fit_min_tilesize, "i32");
+             return true;
+         }
+         return false;
+@@ -733,6 +724,17 @@ mergeInto(LibraryManager.library, {
+         var editbox = document.createElement("input");
+         editbox.type = "text";
+         editbox.value = UTF8ToString(initialtext);
++        if (/^[0-9]+$/.test(editbox.value)) {
++            /*
++             * A field whose current contents are all digits is a number:
++             * a grid dimension, a count, a difficulty. Say so, so that a
++             * phone offers a number pad instead of a full keyboard for
++             * typing a width into. Fields that can hold letters, like a
++             * game ID, are left alone.
++             */
++            editbox.inputMode = "numeric";
++            editbox.pattern = "[0-9]*";
++        }
+         label.appendChild(editbox);
+         dlg_form.appendChild(document.createElement("br"));
+ 
+diff --git a/emccpre.js b/emccpre.js
+index d415a03..583e72c 100644
+--- a/emccpre.js
++++ b/emccpre.js
+@@ -201,26 +201,16 @@ var resizable_div = document.getElementById("resizable");
+ // puzzle to fit.
+ var containing_div = document.getElementById("puzzlecanvascontain");
+ 
+-// The smallest tile size, in CSS pixels, that we're willing to shrink
+-// a puzzle to in order to fit the space we have. Zero means no limit.
+-// Only set this where the user can reach a puzzle bigger than the
+-// space, i.e. where we provide panning and zooming: the KaiOS pages
+-// use the same fit-to-container mechanism on a 240x320 screen with no
+-// touchscreen at all, and there a puzzle that overflows is a puzzle
+-// with squares the player can never see.
+-var fit_min_tilesize = 0;
+-
+ // A page can offer both of the above, in which case we choose between
+ // them. On a touch screen, dragging a ten-pixel resize handle is not a
+ // gesture anyone can perform, and a puzzle wider than the viewport
+-// can't be played at all, so fit the puzzle to the space available,
+-// down to a legible tile size, and let the user pan and zoom from
+-// there. On a desktop browser, keep the resize handle and the
+-// remembered size.
++// can't be played at all, so fit the whole puzzle to the space
++// available, and let the user pinch to zoom in when the squares come
++// out too small to aim at. On a desktop browser, keep the resize
++// handle and the remembered size.
+ if (resizable_div !== null && containing_div !== null) {
+     if (touch_layout) {
+         resizable_div = null;
+-        fit_min_tilesize = 24;
+         document.body.classList.add("touch-layout");
+     } else {
+         containing_div = null;
+diff --git a/html/jspage.pl b/html/jspage.pl
+index a6378ec..9bfca3b 100755
+--- a/html/jspage.pl
++++ b/html/jspage.pl
+@@ -412,6 +412,48 @@ body.touch-layout .verbiage {
+ 
+ body.touch-layout #keypad { flex: 0 0 auto; }
+ 
++/* Dialogs on a phone: wide enough to use, and with controls big enough
++ * to hit. The 16px font on the inputs is deliberate: below that, mobile
++ * browsers zoom the page in when a field takes focus. */
++\@media (pointer: coarse), (max-width: 45em) {
++    #dlgform {
++        width: auto;
++        left: 1em;
++        right: 1em;
++        top: 1em;
++        max-height: 80vh;
++        overflow: auto;
++        padding: 1em;
++        box-sizing: border-box;
++    }
++
++    #dlgform label {
++        display: block;
++        margin: 0.75em 0;
++    }
++
++    #dlgform input[type=text], #dlgform select {
++        font-size: 16px;
++        min-height: 2.5em;
++        width: 100%;
++        box-sizing: border-box;
++        margin-top: 0.25em;
++    }
++
++    #dlgform input[type=checkbox] {
++        width: 1.5em;
++        height: 1.5em;
++        vertical-align: middle;
++    }
++
++    #dlgform button {
++        font-size: 16px;
++        min-height: 2.75em;
++        min-width: 6em;
++        margin: 0.5em 0.5em 0 0;
++    }
++}
++
+ #apology {
+     padding: 0 1em 0 1em;
+     margin: 1em;
+-- 
+2.50.1 (Apple Git-155)
+

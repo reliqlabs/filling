@@ -1,0 +1,6 @@
+id 3x3:a21a321b
+hint 7,3,4 0
+hint 3,7 8
+undo
+redo
+hint 4,5 8

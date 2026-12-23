@@ -1,0 +1,9 @@
+id 3x3:a21a321b
+set 0 2
+set 0 2
+undo
+redo
+set 0 0
+set 0 0
+undo
+redo

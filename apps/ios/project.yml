@@ -1,0 +1,90 @@
+name: Filling
+options:
+  deploymentTarget:
+    iOS: "16.4"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: HHHYNSE4UR
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # The Rust simulator slice is arm64.
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+packages:
+  FillingCore:
+    path: FillingCore
+targets:
+  Filling:
+    type: application
+    platform: iOS
+    sources:
+      - Filling
+      - path: ../licences.txt
+        buildPhase: resources
+    dependencies:
+      - package: FillingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.reliq.filling
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    entitlements:
+      path: Filling/Filling.entitlements
+      properties:
+        com.apple.developer.game-center: true
+    info:
+      path: Filling/Info.plist
+      properties:
+        CFBundleDisplayName: Filling
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.puzzle-games
+        UILaunchScreen:
+          UIColorName: Page
+        UIUserInterfaceStyle: Light
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.reliq.filling.save
+            UTTypeDescription: Filling save
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [sav]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  FillingTests:
+    type: bundle.unit-test
+    platform: iOS
+    # Xcode 27 ships XCTest and Testing for iOS 17 and later.
+    deploymentTarget: "17.0"
+    sources:
+      - FillingTests
+      - Filling/BoardGeometry.swift
+      - Filling/DailyTime.swift
+      - Filling/GameModel.swift
+      - Filling/GameStore.swift
+      - Filling/Leaderboards.swift
+    dependencies:
+      - package: FillingCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.reliq.filling.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Filling:
+    build:
+      targets:
+        Filling: all
+        FillingTests: [test]
+    test:
+      targets: [FillingTests]

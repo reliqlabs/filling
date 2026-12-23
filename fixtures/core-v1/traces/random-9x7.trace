@@ -1,0 +1,221 @@
+id 9x7#random
+restart
+redo
+set 15,29,27,12 9
+hint 15,29 15
+hint 5,33 -
+hint 46,29,11 -
+undo
+set 54,31,43,57,48 1
+set 14,54,24 7
+reload
+set 0,23,6,59,16 2
+undo
+set 35,46,18,25,44 4
+set 5 5
+solve
+reload
+set 27,17,9,33 8
+set 5 8
+clear-history
+set 9,3,49,27 4
+set 29 4
+new
+hint 40,52,25,28,7 -
+hint - -
+undo
+set 1 0
+hint 8,12 32
+hint - 60
+set 33,35,24,38 1
+clear-history
+hint 17,46,6 -
+clear-history
+redo
+undo
+set 0,42,35,16,41 5
+undo
+undo
+undo
+new
+hint - 15
+undo
+set 46,33,23,9 0
+undo
+reload
+set 38 4
+set 16,35,15,54 3
+solve
+set 39,52,6,22 1
+set 59,30 4
+redo
+set 53,55,7 4
+set 29,40,22,59 7
+undo
+set 4 9
+reload
+set 0 3
+restart
+set 53 6
+clear-history
+solve
+clear-history
+restart
+set 60,34,7,40,26 7
+set 34,8,21,56 2
+hint 5,57,32 -
+new
+undo
+hint 57,54,28,25 2
+redo
+redo
+reload
+undo
+set 38,16,29 8
+redo
+undo
+set 26,42,6 0
+set 36 7
+set 52,14,32 6
+set 61,26,46,59 4
+hint 20 49
+undo
+undo
+clear-history
+solve
+hint - -
+set 22,10,25 9
+set 50 6
+set 42,50 8
+set 46,38 8
+clear-history
+restart
+set 29,54,60,3,30 4
+set 38,2,22 8
+restart
+set 31 2
+set 55,49 9
+set 59,37,21 3
+hint 50,41,62,21 -
+hint - -
+restart
+set 8,58,45,17,54 8
+set 39,12,9,8 3
+set 56,45,8 7
+reload
+set 60 6
+set 39,32,55,23,33 1
+set 4 9
+reload
+undo
+reload
+set 39,12,37,16 5
+hint - -
+set 30,23 2
+redo
+hint - 5
+redo
+set 58,13 4
+hint 57,8,24,17,23 31
+undo
+hint - -
+hint 0,28,52,13,30 6
+set 11,3,59,52,44 4
+set 12,6,11 8
+set 56,41 8
+undo
+set 11,55,24,61,52 7
+undo
+set 43,48,58,54 6
+hint 17,5,62 5
+set 26,5,59,52 8
+undo
+set 38,41,24,59 1
+undo
+set 52,3,41,35,49 4
+clear-history
+restart
+redo
+redo
+set 11,22,39,29 1
+set 55,14,2 9
+set 44 4
+clear-history
+set 34,41 6
+set 18,36,9 8
+solve
+undo
+set 8,57,21 7
+set 24,2,11,32 7
+hint 20,58 40
+set 4,5 3
+hint 9 -
+solve
+set 58,32,3,56,6 5
+clear-history
+set 7,4,62,10 4
+set 60,30 8
+set 27 1
+undo
+set 52,49,44,54,55 8
+reload
+hint 17,24,26,9,61 -
+reload
+set 53,38 8
+hint 38,11 -
+undo
+set 6,27,40 3
+clear-history
+set 12,24,36,45 8
+hint - 6
+set 50,41,16,43 1
+undo
+hint - 47
+hint - 8
+hint 18,49 -
+reload
+undo
+set 25,60,40 2
+restart
+set 29,12,34,62,19 6
+set 30,8,32 7
+hint 14,2,25,7 43
+set 44,19,50 1
+restart
+solve
+hint - 57
+hint 13,54,53,44 14
+undo
+set 7,24 8
+hint - -
+redo
+redo
+hint - -
+restart
+reload
+redo
+clear-history
+hint 15,11,38,5,62 -
+set 51,4 9
+set 5 0
+set 17,34,16,1 6
+set 58,40 2
+undo
+hint 27 27
+redo
+hint 0,56 40
+set 12,56,32,17,10 1
+set 17,6,11,60 6
+redo
+set 39,48,27,4 7
+set 16,54,22,41,53 9
+hint 44,1,30 20
+set 5,49 4
+new
+set 23,33 7
+solve
+hint 33,41,35,51,32 -
+undo
+set 33,29 1
+undo
+set 11,43 3

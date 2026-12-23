@@ -1,0 +1,544 @@
+From 45a4b92b6afa7426d72e832328b2b583b1d9cf8b Mon Sep 17 00:00:00 2001
+From: Reliq <reliqlabs@protonmail.com>
+Date: Wed, 26 Aug 2026 22:56:20 -0700
+Subject: [PATCH 4/6] Web front end: keep big grids usable on a small screen.
+
+Fitting the whole grid to the viewport, which the previous commit did,
+is right for a 13x9 but not for the sizes people play Filling at: a
+40x40 grid on a phone came out at about nine pixels a square, too small
+to read or hit, and with touch-action: none there was no pinch to
+rescue it.
+
+So js_canvas_get_preferred_size() now also reports the smallest tile
+size, in CSS pixels, that the front end is prepared to shrink to. Past
+that the puzzle is laid out larger than the space and the container
+scrolls, with a cap on the canvas we'll ask for so that a huge grid at
+a legible tile size can't demand hundreds of megabytes of backing
+store. The responsive web page asks for 24px; everything else asks for
+no limit and is sized exactly as before. In particular the KaiOS pages
+use this same fit-to-container path on a 240x320 screen with no
+touchscreen, where a puzzle overflowing its container would have
+squares the player could never reach.
+
+Getting around a puzzle bigger than the screen is two fingers: panning
+scrolls the container, and pinching asks the mid end to lay the puzzle
+out at the new size, so zooming in gives crisp text rather than a
+stretched bitmap, and keeps the point between the fingers under them.
+Pinching back down to the fitted size returns the puzzle to sizing
+itself automatically. One finger still plays the puzzle.
+
+Three things this needed:
+
+ - Pointer coordinates are now worked out from the canvas's on-screen
+   rectangle and the event's viewport-relative position. The old
+   page-coordinates-minus-offsetLeft calculation doesn't account for a
+   scrolled element between the canvas and the document, so once the
+   container had been panned, every click and drag landed that many
+   squares away from the finger.
+
+ - The zoom is measured against the finger separation at the start of
+   the gesture, and gesture updates are applied once a frame. The
+   browser reports one finger at a time, so treating each event as an
+   increment made a straight two-finger pan drift in and out of zoom,
+   and it let a relayout happen twice a frame.
+
+ - A drag is interpolated from the last position reported to the new
+   one. Browsers coalesce pointer events to roughly one a frame, and a
+   flick crosses several squares in that time; since a puzzle is told
+   only the one coordinate, Filling was selecting a dotted line of
+   squares rather than the swipe. Coalesced events are used where the
+   browser provides them.
+---
+ emcc.c         |  45 ++++++++-
+ emcclib.js     |  15 ++-
+ emccpre.js     | 252 +++++++++++++++++++++++++++++++++++++++++++------
+ html/jspage.pl |  19 +++-
+ 4 files changed, 291 insertions(+), 40 deletions(-)
+
+diff --git a/emcc.c b/emcc.c
+index 2382294..5e1184b 100644
+--- a/emcc.c
++++ b/emcc.c
+@@ -89,7 +89,7 @@ extern void js_canvas_blitter_save(drawing *dr, blitter *bl, int x, int y);
+ extern void js_canvas_blitter_load(drawing *dr, blitter *bl, int x, int y);
+ extern void js_canvas_remove_statusbar(void);
+ extern void js_canvas_status_bar(drawing *dr, const char *text);
+-extern bool js_canvas_get_preferred_size(int *wp, int *hp);
++extern bool js_canvas_get_preferred_size(int *wp, int *hp, int *min_tsp);
+ extern void js_canvas_set_size(int w, int h, int fe_scale);
+ extern double js_get_device_pixel_ratio(void);
+ 
+@@ -233,14 +233,21 @@ static int canvas_w, canvas_h;
+  * mid end about that so that it can use it to adjust the tile size
+  * and achieve the correct overall scaling.
+  */
++/*
++ * A big grid at a legible tile size can ask for a very large canvas,
++ * and the backing store for that costs real memory, so cap each
++ * dimension. Beyond this we shrink the tiles after all.
++ */
++#define MAX_CANVAS_DIMENSION 3072
++
+ static void resize(void)
+ {
+-    int w, h, fe_scale = 1;
++    int w, h, fe_scale = 1, tries, min_tilesize = 0;
+     bool user;
+     double dpr;
+ 
+     w = h = INT_MAX;
+-    user = js_canvas_get_preferred_size(&w, &h);
++    user = js_canvas_get_preferred_size(&w, &h, &min_tilesize);
+     dpr = js_get_device_pixel_ratio();
+     if (dpr >= 2) {
+         fe_scale = floor(dpr);
+@@ -249,6 +256,38 @@ static void resize(void)
+         h /= fe_scale;
+     }
+     midend_size(me, &w, &h, user, dpr);
++
++    /*
++     * The front end may tell us that below a certain tile size the
++     * puzzle stops being usable, and that it would rather have a
++     * puzzle too big for the space (which it will let the user pan
++     * and zoom around) than an unreadable one. It gives that limit in
++     * CSS pixels; the mid end works in our logical pixels, of which
++     * there are dpr to a CSS pixel once fe_scale is accounted for.
++     *
++     * Tile size scales with the space we offer, so scaling our request
++     * by the shortfall converges in a step or two; iterate rather than
++     * assume, because compute_size() rounds, and some puzzles have
++     * fixed furniture around the grid.
++     */
++    min_tilesize = (int)ceil(min_tilesize * dpr);
++    for (tries = 0; min_tilesize > 0 && tries < 4; tries++) {
++        int ts = midend_tilesize(me), nw, nh;
++        double k;
++
++        if (ts <= 0 || ts >= min_tilesize)
++            break;
++        k = (double)min_tilesize / ts;
++        nw = (int)ceil(w * k);
++        nh = (int)ceil(h * k);
++        if (nw * fe_scale > MAX_CANVAS_DIMENSION ||
++            nh * fe_scale > MAX_CANVAS_DIMENSION)
++            break;
++        w = nw;
++        h = nh;
++        midend_size(me, &w, &h, true, dpr);
++    }
++
+     js_canvas_set_size(w * fe_scale, h * fe_scale, fe_scale);
+     canvas_w = w * fe_scale;
+     canvas_h = h * fe_scale;
+diff --git a/emcclib.js b/emcclib.js
+index e52b10e..4bc8529 100644
+--- a/emcclib.js
++++ b/emcclib.js
+@@ -645,7 +645,7 @@ mergeInto(LibraryManager.library, {
+     },
+ 
+     /*
+-     * bool js_canvas_get_preferred_size(int *wp, int *hp);
++     * bool js_canvas_get_preferred_size(int *wp, int *hp, int *min_tsp);
+      *
+      * This is called before calling midend_size() to set a puzzle to
+      * the default size.  If the JavaScript layer has an opinion about
+@@ -653,12 +653,21 @@ mergeInto(LibraryManager.library, {
+      * its preferred size, and return true if the "user" parameter to
+      * midend_size() should be true.  Otherwise it should leave them
+      * alone and return false.
+-     */
+-    js_canvas_get_preferred_size: function(wp, hp) {
++     *
++     * *min_tsp is the smallest tile size, in CSS pixels, that the
++     * front end is prepared to shrink the puzzle to in order to fit
++     * the size it asked for; the puzzle may overflow that size rather
++     * than go below it.  Zero, the default, means no limit: fit the
++     * space whatever that costs.  Only a page that gives the user a
++     * way to reach the overflow, by panning and zooming, should set
++     * it.
++     */
++    js_canvas_get_preferred_size: function(wp, hp, min_tsp) {
+         if (containing_div !== null) {
+             var dpr = window.devicePixelRatio || 1;
+             setValue(wp, containing_div.clientWidth * dpr, "i32");
+             setValue(hp, containing_div.clientHeight * dpr, "i32");
++            setValue(min_tsp, fit_min_tilesize, "i32");
+             return true;
+         }
+         return false;
+diff --git a/emccpre.js b/emccpre.js
+index 1a03c11..7c552b3 100644
+--- a/emccpre.js
++++ b/emccpre.js
+@@ -201,14 +201,26 @@ var resizable_div = document.getElementById("resizable");
+ // puzzle to fit.
+ var containing_div = document.getElementById("puzzlecanvascontain");
+ 
+-// A page can offer both, in which case we choose between them. On a
+-// touch screen, dragging a ten-pixel resize handle is not a gesture
+-// anyone can perform, and a puzzle wider than the viewport can't be
+-// played at all, so fit the puzzle to the space available. On a
+-// desktop browser, keep the resize handle and the remembered size.
++// The smallest tile size, in CSS pixels, that we're willing to shrink
++// a puzzle to in order to fit the space we have. Zero means no limit.
++// Only set this where the user can reach a puzzle bigger than the
++// space, i.e. where we provide panning and zooming: the KaiOS pages
++// use the same fit-to-container mechanism on a 240x320 screen with no
++// touchscreen at all, and there a puzzle that overflows is a puzzle
++// with squares the player can never see.
++var fit_min_tilesize = 0;
++
++// A page can offer both of the above, in which case we choose between
++// them. On a touch screen, dragging a ten-pixel resize handle is not a
++// gesture anyone can perform, and a puzzle wider than the viewport
++// can't be played at all, so fit the puzzle to the space available,
++// down to a legible tile size, and let the user pan and zoom from
++// there. On a desktop browser, keep the resize handle and the
++// remembered size.
+ if (resizable_div !== null && containing_div !== null) {
+     if (touch_layout) {
+         resizable_div = null;
++        fit_min_tilesize = 24;
+         document.body.classList.add("touch-layout");
+     } else {
+         containing_div = null;
+@@ -242,22 +254,29 @@ function element_coords(element) {
+ 
+ // Helper function which is passed a mouse event object and a DOM
+ // element, and returns the coordinates of the mouse event relative to
+-// the top left corner of the element by subtracting element_coords
+-// from event.page{X,Y}.
++// the top left corner of the element.
++//
++// This uses the element's on-screen rectangle and the event's
++// viewport-relative coordinates, so that it stays right when an
++// element between this one and the document is scrolled: a puzzle too
++// big for a small screen is displayed in a scrolling container, and
++// working from page coordinates and offsetLeft/offsetTop would be out
++// by the container's scroll offset, aiming clicks at the wrong square.
+ function relative_mouse_coords(event, element) {
+-    var ecoords = element_coords(element);
+-    return {x: event.pageX - ecoords.x,
+-            y: event.pageY - ecoords.y};
++    var rect = element.getBoundingClientRect();
++    return {x: event.clientX - rect.left,
++            y: event.clientY - rect.top};
+ }
+ 
+ // Higher-level mouse helper function to specifically map mouse
+ // coordinates into the coordinates on a canvas that appear under it.
+ // This depends on the details of how a canvas gets scaled by CSS.
+ function canvas_mouse_coords(event, element) {
++    var rect = element.getBoundingClientRect();
+     var rcoords = relative_mouse_coords(event, element);
+     // Assume that the CSS object-fit property is "fill" (the default).
+-    var xscale = element.width / element.offsetWidth / fe_scale;
+-    var yscale = element.height / element.offsetHeight / fe_scale;
++    var xscale = element.width / rect.width / fe_scale;
++    var yscale = element.height / rect.height / fe_scale;
+     return {x: rcoords.x * xscale, y: rcoords.y * yscale}
+ }
+ 
+@@ -359,6 +378,15 @@ function initPuzzle() {
+     // We need those right-clicks!
+     onscreen_canvas.oncontextmenu = function(event) { return false; }
+ 
++    // Sizing hooks, shared between the resize handle, the two-finger
++    // zoom gesture and the automatic fit to the container.
++    var resize_puzzle = Module.cwrap('resize_puzzle',
++                                     'void', ['number', 'number']);
++    var rescale_puzzle = Module.cwrap('rescale_puzzle', 'void', []);
++    // Set once the user has chosen a size, after which we stop
++    // second-guessing them by refitting to the container.
++    var user_sized = false;
++
+     // Set up mouse handlers. We do a bit of tracking of the currently
+     // pressed mouse buttons, to avoid sending mousemoves with no
+     // button down (our puzzles don't want those events).
+@@ -375,8 +403,134 @@ function initPuzzle() {
+     };
+ 
+     // The id of the touch or stylus contact we're currently
+-    // following, or null if there isn't one.
+-    var touch_pointer = null;
++    // following for dragging, or null if there isn't one, plus the
++    // last position we reported for it.
++    var touch_pointer = null, touch_last = null;
++
++    // Every touch or stylus contact currently on the canvas, by
++    // pointer id, so that we can recognise a two-finger gesture.
++    var touches = new Map();
++
++    // State of an in-progress two-finger pan and zoom, if any.
++    var gesture = null;
++
++    var touch_drag_to = function(xy) {
++        /*
++         * Walk from the last position we reported to this one, rather
++         * than jumping. A finger can cross several squares between
++         * two pointer events (browsers coalesce them to about one a
++         * frame, and a flick moves fast), and a puzzle is told only
++         * the coordinate we give it: Filling, for instance, adds just
++         * the square under that one point to its selection. Without
++         * this, a quick swipe selects a dotted line of squares.
++         *
++         * The step is bounded below so that small tiles aren't missed
++         * and above so that a very long jump doesn't cost a silly
++         * number of calls.
++         */
++        if (touch_last !== null) {
++            var dx = xy.x - touch_last.x, dy = xy.y - touch_last.y;
++            var dist = Math.sqrt(dx * dx + dy * dy);
++            var step = Math.max(4, dist / 64);
++            for (var d = step; d < dist; d += step)
++                mousemove(touch_last.x + dx * (d / dist),
++                          touch_last.y + dy * (d / dist), 1);
++        }
++        mousemove(xy.x, xy.y, 1);   // 1 = left button held down
++        touch_last = xy;
++    };
++
++    var touch_drag_end = function(xy) {
++        if (touch_pointer === null) return;
++        mouseup(xy.x, xy.y, 0);
++        touch_pointer = null;
++        touch_last = null;
++    };
++
++    // Centre and separation of the two fingers of a gesture, in
++    // client coordinates.
++    var gesture_geometry = function() {
++        var pts = [];
++        for (var p of touches.values()) {
++            pts.push(p);
++            if (pts.length === 2) break;
++        }
++        var dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y;
++        return {cx: (pts[0].x + pts[1].x) / 2, cy: (pts[0].y + pts[1].y) / 2,
++                dist: Math.max(1, Math.sqrt(dx * dx + dy * dy))};
++    };
++
++    /*
++     * Pan and zoom the puzzle in response to a two-finger gesture.
++     * Panning scrolls the container; zooming asks the mid end to lay
++     * the puzzle out at the new size, so the result stays crisp
++     * instead of being a stretched bitmap, and keeps the point
++     * between the fingers underneath them.
++     *
++     * The zoom is measured against the separation the fingers started
++     * with, not the last position we saw, because the browser reports
++     * one finger at a time: taking each event as an increment would
++     * see the separation change every time a single finger moved, and
++     * a straight two-finger pan would drift in and out of zoom.
++     */
++    var pan_zoom = function(now) {
++        if (containing_div === null) return;
++
++        containing_div.scrollLeft -= now.cx - gesture.cx;
++        containing_div.scrollTop -= now.cy - gesture.cy;
++        gesture.cx = now.cx;
++        gesture.cy = now.cy;
++
++        var dpr = window.devicePixelRatio || 1;
++        var before = onscreen_canvas.getBoundingClientRect();
++        var target = gesture.width0 * (now.dist / gesture.dist0);
++        // Don't shrink below roughly the space we have, and don't grow
++        // beyond a canvas the C side is willing to allocate.
++        target = Math.max(containing_div.clientWidth / 2,
++                          Math.min(3072 / dpr, target));
++        if (Math.abs(target - before.width) < 1) return;
++
++        // Where the fingers are, as a fraction of the puzzle.
++        var fx = (now.cx - before.left) / before.width;
++        var fy = (now.cy - before.top) / before.height;
++        resize_puzzle(Math.round(target * dpr),
++                      Math.round(target * dpr * before.height / before.width));
++        user_sized = true;
++        // Put the point that was between the fingers back under them.
++        var after = onscreen_canvas.getBoundingClientRect();
++        containing_div.scrollLeft += after.left + fx * after.width - now.cx;
++        containing_div.scrollTop += after.top + fy * after.height - now.cy;
++    };
++
++    /*
++     * Gesture updates are applied once a frame. The browser delivers a
++     * separate event per finger, so acting on each one in turn would
++     * work from half-updated finger positions; waiting for the frame
++     * also keeps the relayout that zooming causes down to one a frame.
++     */
++    var gesture_pending = false;
++    var gesture_update = function() {
++        if (gesture_pending || gesture === null) return;
++        gesture_pending = true;
++        window.requestAnimationFrame(function() {
++            gesture_pending = false;
++            if (gesture !== null && touches.size >= 2)
++                pan_zoom(gesture_geometry());
++        });
++    };
++
++    /*
++     * When the fingers leave, if the puzzle now fits the space again,
++     * go back to sizing it automatically.
++     */
++    var gesture_finished = function() {
++        if (containing_div === null || !user_sized) return;
++        if (onscreen_canvas.offsetWidth <= containing_div.clientWidth &&
++            onscreen_canvas.offsetHeight <= containing_div.clientHeight) {
++            user_sized = false;
++            rescale_puzzle();
++        }
++    };
+ 
+     onscreen_canvas.onpointerdown = function(event) {
+         // Arrange that all mouse (and pointer) events are sent to
+@@ -394,28 +548,66 @@ function initPuzzle() {
+         // the intermediate positions. Calling preventDefault() below
+         // suppresses the compatibility events, so the puzzle doesn't
+         // see the same gesture twice.
+-        if (event.pointerType === "mouse" || touch_pointer !== null)
++        if (event.pointerType === "mouse")
+             return;
+-        touch_pointer = event.pointerId;
+-        var xy = canvas_mouse_coords(event, onscreen_canvas);
+-        mousedown(xy.x, xy.y, 0);
+         event.preventDefault();
+-        onscreen_canvas.focus();
++        touches.set(event.pointerId, {x: event.clientX, y: event.clientY});
++
++        if (touches.size === 1) {
++            // One finger: drag the puzzle's own interface.
++            touch_pointer = event.pointerId;
++            touch_last = null;
++            var xy = canvas_mouse_coords(event, onscreen_canvas);
++            mousedown(xy.x, xy.y, 0);
++            touch_last = xy;
++            onscreen_canvas.focus();
++        } else if (touches.size === 2) {
++            // A second finger means the user wants to move around the
++            // puzzle rather than play it, so end the drag in progress
++            // and start panning and zooming instead.
++            if (touch_pointer !== null)
++                touch_drag_end(canvas_mouse_coords(event, onscreen_canvas));
++            gesture = gesture_geometry();
++            gesture.dist0 = gesture.dist;
++            gesture.width0 = onscreen_canvas.getBoundingClientRect().width;
++        }
+     }
++
+     onscreen_canvas.onpointermove = function(event) {
+-        if (event.pointerId !== touch_pointer)
++        if (!touches.has(event.pointerId))
+             return;
+-        var xy = canvas_mouse_coords(event, onscreen_canvas);
+-        mousemove(xy.x, xy.y, 1);   // 1 = left button held down
+         event.preventDefault();
++        touches.set(event.pointerId, {x: event.clientX, y: event.clientY});
++
++        if (gesture !== null) {
++            gesture_update();
++            return;
++        }
++        if (event.pointerId !== touch_pointer)
++            return;
++        /*
++         * Use the coalesced events if the browser has them: they're
++         * the positions it merged into this one event, so following
++         * them gives us the finger's real path rather than a chord
++         * across it.
++         */
++        var raw = event.getCoalescedEvents ? event.getCoalescedEvents() : [];
++        if (raw.length === 0) raw = [event];
++        for (var e of raw)
++            touch_drag_to(canvas_mouse_coords(e, onscreen_canvas));
+     }
++
+     var touch_release = function(event) {
+-        if (event.pointerId !== touch_pointer)
++        if (!touches.has(event.pointerId))
+             return;
+-        var xy = canvas_mouse_coords(event, onscreen_canvas);
+-        mouseup(xy.x, xy.y, 0);
+-        touch_pointer = null;
+         event.preventDefault();
++        touches.delete(event.pointerId);
++        if (touches.size < 2 && gesture !== null) {
++            gesture = null;
++            gesture_finished();
++        }
++        if (event.pointerId === touch_pointer)
++            touch_drag_end(canvas_mouse_coords(event, onscreen_canvas));
+     }
+     onscreen_canvas.onpointerup = touch_release;
+     // A cancelled contact (the browser stealing the gesture, the
+@@ -807,8 +999,6 @@ function initPuzzle() {
+         var resize_handle = document.getElementById("resizehandle");
+         var resize_xbase = null, resize_ybase = null, restore_pending = false;
+         var resize_xoffset = null, resize_yoffset = null;
+-        var resize_puzzle = Module.cwrap('resize_puzzle',
+-                                         'void', ['number', 'number']);
+         var restore_puzzle_size = Module.cwrap('restore_puzzle_size',
+                                                'void', []);
+         resize_handle.oncontextmenu = function(event) { return false; }
+@@ -867,7 +1057,7 @@ function initPuzzle() {
+         });
+     }
+ 
+-    var rescale_puzzle = Module.cwrap('rescale_puzzle', 'void', []);
++
+     /*
+      * If the puzzle is sized to fit the page, detect changes of size
+      * of the containing element. We use a ResizeObserver where there
+@@ -888,6 +1078,10 @@ function initPuzzle() {
+                 return;
+             last_w = containing_div.clientWidth;
+             last_h = containing_div.clientHeight;
++            // If the user has zoomed the puzzle, leave their size
++            // alone; they can pinch back to fit to get this back.
++            if (user_sized)
++                return;
+             rescale_puzzle();
+         }
+         window.addEventListener("resize", resize_handler);
+diff --git a/html/jspage.pl b/html/jspage.pl
+index f66d058..a6378ec 100755
+--- a/html/jspage.pl
++++ b/html/jspage.pl
+@@ -371,18 +371,27 @@ body.touch-layout #resizable {
+ body.touch-layout #puzzlecanvascontain {
+     display: flex;
+     flex: 1 1 auto;
+-    align-items: center;
+-    justify-content: center;
++    /* A grid too big to be legible at screen size is laid out larger
++     * than this box and panned, so the box has to scroll. 'safe'
++     * centring keeps a too-large puzzle from having its top left
++     * corner pushed out of reach. */
++    overflow: auto;
++    align-items: safe center;
++    justify-content: safe center;
++    overscroll-behavior: contain;
+     /* Let the flex item shrink below the canvas's intrinsic size. */
+     min-height: 0;
+     min-width: 0;
+ }
+ 
+ body.touch-layout #puzzlecanvas {
+-    /* Sized in JS to fit the container; these are a backstop. */
++    /* Sized in JS, either to fit the container or to whatever the
++     * user has zoomed to, so don't let CSS shrink it: that would undo
++     * the minimum tile size and hand back the unreadable grid. */
+     width: auto;
+-    max-width: 100%;
+-    max-height: 100%;
++    max-width: none;
++    max-height: none;
++    flex: 0 0 auto;
+ }
+ 
+ body.touch-layout #gamemenu {
+-- 
+2.50.1 (Apple Git-155)
+

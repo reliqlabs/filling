@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/filling-core", "crates/filling-native"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+# Generation speed matters more than build time or debug detail.
+[profile.release]
+lto = true
+codegen-units = 1
+
+# The solver is too slow for the oracle tests without optimization.
+[profile.dev]
+opt-level = 2

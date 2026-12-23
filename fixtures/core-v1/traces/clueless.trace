@@ -1,0 +1,7 @@
+id 9x7g#test
+hint 12,2,1 4
+solve
+undo
+redo
+restart
+reload

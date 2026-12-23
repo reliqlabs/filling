@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Filling</string>
+    <style name="Theme.Filling" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F2F2F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

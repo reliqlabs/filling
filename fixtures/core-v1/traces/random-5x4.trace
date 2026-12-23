@@ -1,0 +1,221 @@
+id 5x4#random
+solve
+set 1,18,12,4 1
+restart
+solve
+hint - 10
+hint 2,5,3,1,14 16
+set 5,14 6
+undo
+set 9,15,0,3 2
+redo
+undo
+undo
+restart
+clear-history
+solve
+set 4,5,14,16 9
+set 17,3 0
+set 19,17,7,8 0
+set 19,8,13,17 9
+set 1,9,10,13 9
+set 14,10,5 2
+reload
+clear-history
+redo
+undo
+redo
+redo
+redo
+restart
+solve
+restart
+set 19,18,7,8 5
+restart
+undo
+set 1,5,16,0,17 8
+set 12 2
+set 8,7,15 0
+undo
+undo
+restart
+set 1,8,18 2
+hint 7,0,16,18 -
+redo
+new
+set 7,1 7
+undo
+solve
+redo
+set 13,7,19,6 6
+undo
+set 12,19,9 4
+solve
+reload
+clear-history
+reload
+redo
+solve
+set 4 0
+set 13,3,8,10,16 7
+set 1 5
+set 2,6 9
+set 14 6
+hint 18,15,13,6,9 4
+clear-history
+hint - -
+undo
+hint 9,19,5,17 14
+hint 6 -
+set 0,6,3,8 7
+solve
+clear-history
+clear-history
+set 19,5,13,15 5
+hint 11,16,3,19,5 17
+undo
+undo
+clear-history
+set 9 0
+set 11,16,18 1
+hint - -
+solve
+hint 7 0
+set 12 4
+hint 3,2,11 -
+set 2,16,4,15 5
+redo
+hint 3,12,14,1,10 2
+reload
+undo
+solve
+hint 11,13 3
+restart
+clear-history
+undo
+solve
+set 12,19,6,14 0
+redo
+redo
+new
+hint - -
+undo
+reload
+undo
+hint - -
+hint - 15
+hint 4,13 -
+set 3,18,5,12,0 1
+hint - -
+redo
+hint 13,8 -
+hint 2,19,10,7,16 18
+undo
+new
+restart
+hint 15 12
+redo
+reload
+set 13,2,7 7
+clear-history
+clear-history
+undo
+hint 19,7,4,15,5 -
+set 12,9 6
+undo
+set 17,11,18 9
+hint - -
+set 14,9 0
+set 0,19 1
+set 0,12 1
+hint - -
+hint - 18
+undo
+hint - -
+reload
+new
+set 6 6
+set 19,4 7
+set 6,15,11,14,18 4
+set 19,13,3,5,18 3
+set 16,13,5,0,2 3
+set 1 5
+hint 10,4,0 4
+set 17 0
+set 3,7 5
+undo
+set 10,6 5
+new
+hint 2,10,4,8 -
+set 12 4
+set 12,4,17 1
+set 5,10,15 8
+hint 6 12
+set 12,16,9,15,7 0
+solve
+set 3,11,9,2 2
+redo
+redo
+reload
+set 19,11 0
+redo
+restart
+hint - -
+new
+set 16,0,18,14,13 4
+restart
+redo
+set 1,9,2 9
+solve
+set 10,4,2,16 7
+reload
+new
+hint - 11
+solve
+set 11,9,15 0
+hint 1,10,11 5
+set 15,2 9
+undo
+new
+redo
+undo
+restart
+set 17,0,15,16 3
+set 17,10,12,9 8
+set 14,17,3 4
+hint 7,18,17 17
+set 16 7
+new
+set 15,17,6,13,3 1
+set 18 1
+restart
+clear-history
+set 2,11,14 9
+hint 19,6,4,12,18 -
+set 11,5 8
+set 0,16,6 5
+clear-history
+solve
+solve
+set 14,15,9,17 5
+clear-history
+undo
+set 9 7
+set 14,4,18,17 3
+hint 12,14,8,0 10
+set 0,19,6,1,5 4
+hint - -
+clear-history
+set 5,17 0
+set 15,11,16,18,8 1
+undo
+hint 10,6,3,5 14
+undo
+hint - -
+set 7,1,9 3
+hint - 5
+undo
+clear-history
+redo
+set 6,8,10 6
+restart
